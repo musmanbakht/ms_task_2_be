@@ -134,3 +134,9 @@ async def saved_classification(year: int, session_id: str = Query(...)):
     import asyncio
     from services.saved_classification_service import get_saved_classification
     return await asyncio.to_thread(get_saved_classification, year, session_id)
+
+@router.get('/api/mining/map-export/vectors')
+async def map_export_vectors(mine_id: str, analysis: str, session_id: str, year: int = None):
+    import asyncio
+    from services.vector_export_service import get_vectors
+    return await asyncio.to_thread(get_vectors, session_id, mine_id, analysis, year)

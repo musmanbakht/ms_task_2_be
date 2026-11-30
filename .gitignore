@@ -55,3 +55,6 @@ ruff_cache/
 
 # ---- Jupyter / notebooks ----
 .ipynb_checkpoints/
+
+# Generated map-export polygon cache
+classification_stats/vector_cache/

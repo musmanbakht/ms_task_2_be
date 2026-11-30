@@ -19,6 +19,73 @@ CACHE_DIR = Path(os.getenv('MAP_VECTOR_CACHE_DIR', Path(__file__).resolve().pare
 _LOCK = threading.Lock()  # Serialize EE initialization and avoid duplicate in-process work.
 MAX_RESPONSE_BYTES = 40 * 1024 * 1024
 
+def _fetch_feature_pages(collection):
+    """Read all server pages; never return a partial collection."""
+    features = []
+    seen_tokens = set()
+    seen_ids = set()
+    page_token = None
+    encoded_size = len(b'{"type":"FeatureCollection","features":[]}')
+    while True:
+        params = {'expression': collection, 'pageSize': 1000}
+        if page_token is not None:
+            params['pageToken'] = page_token
+        page = ee.data.computeFeatures(params)
+        if not isinstance(page, dict) or page.get('type') != 'FeatureCollection' or not isinstance(page.get('features'), list):
+            raise ValueError('Earth Engine returned an invalid feature page.')
+        for feature in page['features']:
+            if not isinstance(feature, dict) or feature.get('type') != 'Feature':
+                raise ValueError('Earth Engine returned an invalid feature.')
+            feature_id = feature.get('id')
+            if feature_id not in (None, ""):
+                if feature_id in seen_ids:
+                    raise ValueError('Earth Engine returned a duplicate feature ID during pagination.')
+                seen_ids.add(feature_id)
+            encoded_size += len(json.dumps(feature, separators=(',', ':'), allow_nan=False).encode()) + 1
+            if encoded_size > MAX_RESPONSE_BYTES:
+                raise HTTPException(413, 'Vector data is too large to export. Try raster mode.')
+            features.append(feature)
+        next_token = page.get('nextPageToken')
+        if not next_token:
+            break
+        if not isinstance(next_token, str) or next_token in seen_tokens:
+            raise ValueError('Earth Engine returned an invalid or repeated page token.')
+        seen_tokens.add(next_token)
+        page_token = next_token
+    return {'type': 'FeatureCollection', 'features': features}
+
+
+def _vectorize(labels, roi, crs, transform):
+    # A memory-limit retry starts pagination again from the first page.
+    for tile_scale in (4, 8, 16):
+        try:
+            collection = labels.reduceToVectors(
+                geometry=roi, geometryType='polygon', crs=crs,
+                crsTransform=transform, bestEffort=False, eightConnected=False,
+                labelProperty='class', maxPixels=100000000, tileScale=tile_scale,
+                geometryInNativeProjection=False,
+            ).map(lambda feature: feature.intersection(roi, 0.01))
+            return _fetch_feature_pages(collection)
+        except ee.EEException as exc:
+            message = str(exc).lower()
+            if 'memory limit' not in message or tile_scale == 16:
+                raise
+            logging.warning('Vector export hit an Earth Engine memory limit; retrying with smaller tiles.')
+
+
+def _earth_engine_error(exc):
+    message = str(exc).lower()
+    if 'memory limit' in message:
+        return 'Earth Engine exceeded its memory limit while vectorising this mine, even after retrying with smaller tiles.'
+    if 'timed out' in message or 'deadline exceeded' in message or 'timeout' in message:
+        return 'Earth Engine timed out while vectorising this mine. Retry or use raster mode.'
+    if 'permission' in message or 'access denied' in message or 'not authorized' in message:
+        return 'Earth Engine denied access to a required classification asset. Check the connected account and asset permissions.'
+    if 'too many pixels' in message or 'maxpixels' in message:
+        return 'Earth Engine reported too many pixels for this mine at the original analysis resolution.'
+    return 'Earth Engine could not vectorise this map. Check the backend log for the underlying error.'
+
+
 def get_vectors(session_id, mine_id, analysis, year=None):
     if analysis not in ('classification', 'change') or (analysis == 'classification' and year not in YEARS):
         raise HTTPException(400, 'Invalid vector analysis or year.')
@@ -58,7 +125,7 @@ def get_vectors(session_id, mine_id, analysis, year=None):
                 # Match the existing change detection comparison grid exactly.
                 crs, transform = GRID, TRANSFORM
             roi = ee.Geometry(mine['geometry'])
-            vectors = labels.reduceToVectors(geometry=roi, geometryType='polygon', crs=crs, crsTransform=transform, bestEffort=False, eightConnected=False, labelProperty='class', maxPixels=100000000, tileScale=4, geometryInNativeProjection=False).map(lambda feature: feature.intersection(roi, 0.01)).getInfo()
+            vectors = _vectorize(labels, roi, crs, transform)
             raw = json.dumps(vectors,separators=(',',':'),allow_nan=False).encode()
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise HTTPException(413, 'Vector data is too large to export. Try raster mode.')
@@ -75,4 +142,4 @@ def get_vectors(session_id, mine_id, analysis, year=None):
         except HTTPException: raise
         except Exception as exc:
             logging.exception('Map vectorisation failed')
-            raise HTTPException(502, 'Earth Engine could not vectorise this map. Try raster mode or check asset access and server logs.') from exc
+            raise HTTPException(502, _earth_engine_error(exc)) from exc

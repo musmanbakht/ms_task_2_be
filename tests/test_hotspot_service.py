@@ -52,8 +52,8 @@ class HotspotTests(unittest.TestCase):
         self.path.write_text('{}')
         with self.assertRaises(HTTPException): service.load_geojson(self.path)
     def test_assets_and_legends(self):
-        self.assertEqual(service.candidates(2015)[0], service.ROOT + 'AllMines_RF_Classification_2015')
-        self.assertEqual(service.candidates(2023)[0], service.ROOT + '2023/AllMines_RF_Classification_2023')
+        self.assertEqual(service.candidates(2015)[0], service.ROOT + 'classified_images/AllMines_RF_Classification_2015')
+        self.assertEqual(service.candidates(2023)[0], service.ROOT + 'classified_images/AllMines_RF_Classification_2023')
         self.assertEqual([x['color'] for x in service.LEGENDS['classification']], service.PALETTE)
         self.assertEqual(service.LEGENDS['mining_only'][0]['value'], 3)
 

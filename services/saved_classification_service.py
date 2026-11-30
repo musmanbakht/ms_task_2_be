@@ -4,7 +4,7 @@ import time
 import ee
 from fastapi import HTTPException
 from services.ee_auth import get_ee_credentials
-from services.hotspot_service import YEARS, load_geojson, ROOT
+from services.hotspot_service import YEARS, candidates, load_geojson, ROOT
 from services.classification_service import _load_classification_stats
 
 _cache = {}
@@ -17,8 +17,6 @@ def get_saved_classification(year, session_id):
     with _lock:
         key = (session_id, year)
         cached = _cache.get(key)
-        if cached and cached[0] > time.time():
-            return cached[1]
         stats = _load_classification_stats(year, None)
         if stats.get('error'):
             raise HTTPException(503, stats['error'])
@@ -26,11 +24,12 @@ def get_saved_classification(year, session_id):
         for historical_year in YEARS:
             historical = _load_classification_stats(historical_year, None)
             timeline[str(historical_year)] = historical['records'] if not historical.get('error') else None
+        if cached and cached[0] > time.time():
+            return {**cached[1], 'statistics': stats['records'], 'statistics_by_year': timeline}
         try:
             ee.Initialize(credentials=credentials, project='etmodule')
-            name = f'AllMines_RF_Classification_{year}'
             asset = None
-            for candidate in (ROOT + name, ROOT + str(year) + '/' + name):
+            for candidate in candidates(year):
                 try:
                     if ee.data.getAsset(candidate):
                         asset = candidate

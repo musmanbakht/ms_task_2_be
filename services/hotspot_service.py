@@ -32,7 +32,8 @@ CACHE_SECONDS = 1800
 
 def candidates(year):
     base = f"AllMines_RF_Classification_{year}"
-    return [ROOT + (f"{year}/" if year == 2023 else "") + base,
+    return [ROOT + "classified_images/" + base,
+            ROOT + (f"{year}/" if year == 2023 else "") + base,
             ROOT + ("" if year == 2023 else f"{year}/") + base]
 
 
